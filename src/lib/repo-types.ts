@@ -130,6 +130,8 @@ export interface AuditWriteInput {
   correctionNote?: string;
   reportSent?: boolean;
   date?: string;
+  /** Leave the inspector empty (used by the Mitti import, whose inspector is not a portal user). */
+  noInspector?: boolean;
   responses: unknown;
   notes: string;
   photos: unknown;

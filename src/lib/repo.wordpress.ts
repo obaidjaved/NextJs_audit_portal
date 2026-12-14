@@ -154,7 +154,9 @@ const audits: Backend["audits"] = {
       throw err;
     }
   },
-  create: async (data: AuditWriteInput) => auditOf(await wp<Record<string, unknown>>("/audits", { method: "POST", body: data, userId: await actor() })),
+  // An imported inspection can carry thousands of answers, so it gets a longer time to save than an everyday audit.
+  create: async (data: AuditWriteInput) =>
+    auditOf(await wp<Record<string, unknown>>("/audits", { method: "POST", body: data, userId: await actor(), ...(data.noInspector ? { timeoutMs: 40_000 } : {}) })),
   update: async (id, data) => auditOf(await wp<Record<string, unknown>>(`/audits/${id}`, { method: "PATCH", body: data, userId: await actor() })),
   setShare: async (id, enabled) => wp<{ shareToken: string | null }>(`/audits/${id}/share`, { method: "PATCH", body: { enabled }, userId: await actor() }),
   remove: async (id) => {

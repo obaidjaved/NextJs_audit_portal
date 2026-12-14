@@ -1,0 +1,154 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { auth } from "@/lib/auth";
+import { audits, customers, templates, RepoError } from "@/lib/repo";
+import { logAdminAction } from "@/lib/admin-log";
+import { templateFieldSchema } from "@/lib/validation/template";
+
+// Admin-only endpoint behind the "Import from Mitti" page. It writes through the same repo functions the rest of the
+// portal uses (so it works on both the Postgres and the WordPress backends), in small batches the page sends one at a time.
+// Running it again is safe: templates, customers and audits that already exist are found and skipped, never duplicated.
+
+export const maxDuration = 60;
+
+const text = (max: number) => z.string().max(max);
+
+const bodySchema = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("existing") }),
+  z.object({
+    op: z.literal("templates"),
+    templates: z.array(z.object({ key: text(200), name: z.string().min(1).max(200), fields: z.array(templateFieldSchema).min(1).max(600) })).max(40),
+  }),
+  z.object({
+    op: z.literal("customers"),
+    customers: z.array(z.object({ key: text(300), name: z.string().min(1).max(250), site: text(250), city: text(120), state: text(40), zip: text(20) })).max(60),
+  }),
+  z.object({
+    op: z.literal("audits"),
+    audits: z
+      .array(
+        z.object({
+          docNumber: z.string().regex(/^MIT-\d{4,6}$/),
+          templateId: z.string().min(1).max(100),
+          customerId: z.string().min(1).max(100),
+          title: z.string().min(1).max(255),
+          date: z.string().max(40),
+          notes: text(2000),
+          score: z.number().int().min(0).max(100),
+          criticalFail: z.boolean(),
+          responses: z.array(z.object({ label: text(600), type: z.enum(["text", "number", "date"]), value: text(20_000) })).max(6000),
+        }),
+      )
+      .max(30),
+  }),
+]);
+
+const idOf = (t: { fields: unknown }) => {
+  const first = Array.isArray(t.fields) ? (t.fields[0] as { id?: unknown } | undefined) : undefined;
+  const id = typeof first?.id === "string" ? first.id : "";
+  const m = id.match(/^(mitti-[0-9a-z]+)-\d+$/i);
+  return m ? m[1] : null;
+};
+
+export async function POST(request: Request) {
+  const session = await auth();
+  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (session.user.role !== "ADMIN") return NextResponse.json({ error: "Only administrators can import." }, { status: 403 });
+
+  let parsed;
+  try {
+    parsed = bodySchema.safeParse(await request.json());
+  } catch {
+    return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+  }
+  if (!parsed.success) return NextResponse.json({ error: "Invalid data: " + parsed.error.issues[0]?.message }, { status: 400 });
+  const body = parsed.data;
+  const admin = session.user;
+
+  try {
+    if (body.op === "existing") {
+      const [tpls, custs, auds] = await Promise.all([templates.list(), customers.list(), audits.list({ noResponses: true })]);
+      return NextResponse.json({
+        templates: tpls.length,
+        customers: custs.length,
+        importedAudits: auds.filter((a) => a.docNumber.startsWith("MIT-")).map((a) => a.docNumber),
+      });
+    }
+
+    if (body.op === "templates") {
+      const existing = new Map<string, string>(); // mitti id prefix -> template id
+      for (const t of await templates.list()) {
+        const k = idOf(t);
+        if (k) existing.set(k, t.id);
+      }
+      const ids: Record<string, string> = {};
+      let created = 0;
+      for (const t of body.templates) {
+        const prefix = idOf({ fields: t.fields });
+        const found = prefix ? existing.get(prefix) : undefined;
+        if (found) {
+          ids[t.key] = found;
+          continue;
+        }
+        const made = await templates.create({ name: t.name, category: "ELECTRICAL", fields: t.fields, approvalRequired: false, reportStyle: "MODERN" });
+        ids[t.key] = made.id;
+        created++;
+      }
+      logAdminAction(admin, "import.mitti.templates", { created, total: body.templates.length });
+      return NextResponse.json({ ids, created });
+    }
+
+    if (body.op === "customers") {
+      const norm = (c: { name: string; city?: string | null; state?: string | null }) => `${c.name}|${c.city ?? ""}|${c.state ?? ""}`.toLowerCase();
+      const existing = new Map<string, string>();
+      for (const c of await customers.list()) existing.set(norm(c), c.id);
+      const ids: Record<string, string> = {};
+      let created = 0;
+      for (const c of body.customers) {
+        const found = existing.get(norm(c));
+        if (found) {
+          ids[c.key] = found;
+          continue;
+        }
+        const made = await customers.create({ name: c.name, site: c.site || null, city: c.city || null, state: c.state || null, zip: c.zip || null });
+        existing.set(norm(c), made.id);
+        ids[c.key] = made.id;
+        created++;
+      }
+      logAdminAction(admin, "import.mitti.customers", { created, total: body.customers.length });
+      return NextResponse.json({ ids, created });
+    }
+
+    // audits
+    const results: { docNumber: string; status: "created" | "exists" | "error"; message?: string }[] = [];
+    for (const a of body.audits) {
+      try {
+        await audits.create({
+          docNumber: a.docNumber,
+          templateId: a.templateId,
+          customerId: a.customerId,
+          title: a.title,
+          score: a.score,
+          criticalFail: a.criticalFail,
+          draft: false,
+          pendingApproval: false,
+          readyToSubmit: false,
+          date: a.date,
+          noInspector: true,
+          responses: a.responses,
+          notes: a.notes,
+          photos: [],
+          signature: null,
+        });
+        results.push({ docNumber: a.docNumber, status: "created" });
+      } catch (err) {
+        if (err instanceof RepoError && err.code === "duplicate_doc_number") results.push({ docNumber: a.docNumber, status: "exists" });
+        else results.push({ docNumber: a.docNumber, status: "error", message: err instanceof Error ? err.message : "Could not save" });
+      }
+    }
+    logAdminAction(admin, "import.mitti.audits", { created: results.filter((r) => r.status === "created").length, total: results.length });
+    return NextResponse.json({ results });
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Import failed" }, { status: 500 });
+  }
+}

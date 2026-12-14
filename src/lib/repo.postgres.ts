@@ -254,7 +254,7 @@ const audits: Backend["audits"] = {
     return a ? auditOf(a) : null;
   },
   create: async (data: AuditWriteInput) => {
-    const inspectorId = await actor().catch(() => undefined);
+    const inspectorId = data.noInspector ? undefined : await actor().catch(() => undefined);
     try {
       const a = await prisma.audit.create({
         data: {
@@ -275,6 +275,8 @@ const audits: Backend["audits"] = {
           notes: data.notes,
           photos: data.photos as Prisma.InputJsonValue,
           signature: data.signature,
+          // An explicit date (the Mitti import keeps each inspection's original date); otherwise "now".
+          ...(data.date && !Number.isNaN(Date.parse(data.date)) ? { date: new Date(data.date) } : {}),
         },
         include: auditInclude,
       });

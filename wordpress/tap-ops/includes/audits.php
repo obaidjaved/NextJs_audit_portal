@@ -270,7 +270,8 @@ function tap_ops_h_audit_create( WP_REST_Request $request ) {
 			'doc_number'   => $doc,
 			'template_id'  => $tpl_id,
 			'customer_id'  => $cust_id,
-			'inspector_id' => tap_ops_actor() ? (int) tap_ops_actor()->ID : null,
+			// An admin importing old inspections (noInspector) leaves the inspector empty.
+			'inspector_id' => ( ! empty( $b['noInspector'] ) && tap_ops_actor() && 'ADMIN' === tap_ops_user_role( tap_ops_actor() ) ) ? null : ( tap_ops_actor() ? (int) tap_ops_actor()->ID : null ),
 			'title'        => $title,
 			'audit_date'   => $date,
 			'created_at'   => $now,
