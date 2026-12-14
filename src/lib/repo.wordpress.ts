@@ -134,7 +134,7 @@ const audits: Backend["audits"] = {
     (
       await wp<Record<string, unknown>[]>("/audits", {
         userId: await actor(),
-        query: { customerId: opts.customerId, q: opts.q, noResponses: opts.noResponses ? 1 : undefined },
+        query: { customerId: opts.customerId, q: opts.q, noResponses: opts.noResponses ? 1 : undefined, excludeDocPrefix: opts.excludeDocPrefix },
       })
     ).map(auditOf),
   get: async (id) => {

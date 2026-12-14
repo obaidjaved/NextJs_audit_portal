@@ -226,6 +226,7 @@ const audits: Backend["audits"] = {
     const rows = await prisma.audit.findMany({
       where: {
         ...(opts.customerId ? { customerId: opts.customerId } : {}),
+        ...(opts.excludeDocPrefix ? { NOT: { docNumber: { startsWith: opts.excludeDocPrefix } } } : {}),
         ...(opts.q
           ? {
               OR: [

@@ -12,11 +12,16 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   await requireAdminPage();
   const { customerId } = await searchParams;
 
-  const [rows, customerRows, actionList] = await Promise.all([
-    auditsRepo.list({ customerId }),
+  // Every audit is needed for the totals, but the answers (for "top findings") only from the audits made in the portal:
+  // the imported MIT- inspections have plain-text answers that can never be a failed item, and loading them made this page slow.
+  const [allRows, withAnswers, customerRows, actionList] = await Promise.all([
+    auditsRepo.list({ customerId, noResponses: true }),
+    auditsRepo.list({ customerId, excludeDocPrefix: "MIT-" }),
     customersRepo.list(),
     actionsRepo.list({ customerId }),
   ]);
+  const answers = new Map(withAnswers.map((a) => [a.id, a.responses]));
+  const rows = allRows.map((r) => ({ ...r, responses: answers.get(r.id) ?? [] }));
   const customers = customerRows.map((c) => ({ id: c.id, name: c.name }));
   const openList = actionList.filter((a) => a.status !== "RESOLVED");
   const openActions = openList.length;

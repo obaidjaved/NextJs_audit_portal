@@ -193,6 +193,12 @@ function tap_ops_h_audits_list( WP_REST_Request $request ) {
 		$where[] = '(a.title LIKE %s OR a.doc_number LIKE %s OR c.name LIKE %s)';
 		array_push( $args, $like, $like, $like );
 	}
+	// Leave out audits whose document number starts with this (the imported MIT- inspections), e.g. when the answers are needed.
+	$skip = $request->get_param( 'excludeDocPrefix' );
+	if ( is_string( $skip ) && preg_match( '/^[A-Za-z0-9-]{1,20}$/', $skip ) ) {
+		$where[] = 'a.doc_number NOT LIKE %s';
+		$args[]  = $wpdb->esc_like( $skip ) . '%';
+	}
 	$sql = "SELECT $cols FROM $at a LEFT JOIN $ct c ON c.id = a.customer_id WHERE " . implode( ' AND ', $where ) . ' ORDER BY a.audit_date DESC, a.id DESC';
 	if ( $args ) {
 		$sql = $wpdb->prepare( $sql, $args ); // phpcs:ignore

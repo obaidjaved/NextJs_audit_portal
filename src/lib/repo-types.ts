@@ -290,7 +290,9 @@ export interface Backend {
     remove(id: string): Promise<void>;
   };
   audits: {
-    list(opts?: { customerId?: string; q?: string; noResponses?: boolean }): Promise<Audit[]>;
+    // excludeDocPrefix: leave out audits whose document number starts with this (the imported MIT- inspections, whose answers
+    // are plain text and would only make a list that needs the answers slow).
+    list(opts?: { customerId?: string; q?: string; noResponses?: boolean; excludeDocPrefix?: string }): Promise<Audit[]>;
     get(id: string): Promise<Audit | null>;
     getByToken(token: string): Promise<Audit | null>;
     create(data: AuditWriteInput): Promise<Audit>;
