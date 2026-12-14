@@ -1,5 +1,6 @@
 import { requireAdminPage } from "@/lib/access";
 import { MittiImporter } from "@/components/import/MittiImporter";
+import { PdfAttacher } from "@/components/import/PdfAttacher";
 
 export const metadata = { title: "Import from Mitti" };
 
@@ -14,6 +15,9 @@ export default async function ImportPage() {
         press Import, and running it again never creates duplicates.
       </p>
       <MittiImporter />
+      <div style={{ marginTop: 18 }}>
+        <PdfAttacher />
+      </div>
     </div>
   );
 }

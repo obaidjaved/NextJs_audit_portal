@@ -15,6 +15,28 @@ export const STATUS_PILL_CLASS: Record<string, string> = {
 
 const LABEL_STYLE = { fontSize: 11, fontWeight: 700, color: "var(--ink-2)", textTransform: "uppercase", letterSpacing: ".05em" } as const;
 
+// Imported inspections keep their original Mitti report as a PDF; the notes hold one line with its link, shown here as a button.
+const PDF_LINE = /^Original Mitti report \(PDF\): (https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/mitti-reports\/[A-Za-z0-9._-]+\.pdf)$/i;
+
+function NotesBlock({ notes }: { notes: string }) {
+  const lines = notes.split("\n");
+  const pdf = lines.map((l) => l.trim().match(PDF_LINE)?.[1]).find(Boolean);
+  const text = lines.filter((l) => !PDF_LINE.test(l.trim())).join("\n").trim();
+  return (
+    <div style={{ marginBottom: 20 }}>
+      <div style={{ ...LABEL_STYLE, marginBottom: 8 }}>Notes</div>
+      {text && <p style={{ fontSize: 14, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{text}</p>}
+      {pdf && (
+        <p style={{ marginTop: text ? 10 : 0 }}>
+          <a className="btn ghost sm" href={pdf} target="_blank" rel="noopener noreferrer">
+            Open the original report (PDF)
+          </a>
+        </p>
+      )}
+    </div>
+  );
+}
+
 export interface ReportAudit {
   docNumber: string;
   title: string;
@@ -71,12 +93,7 @@ export function AuditReport({ audit, headerSlot }: { audit: ReportAudit; headerS
         <FindingsList responses={responses} />
       </div>
 
-      {audit.notes && (
-        <div style={{ marginBottom: 20 }}>
-          <div style={{ ...LABEL_STYLE, marginBottom: 8 }}>Notes</div>
-          <p style={{ fontSize: 14, lineHeight: 1.6 }}>{audit.notes}</p>
-        </div>
-      )}
+      {audit.notes && <NotesBlock notes={audit.notes} />}
 
       {photos.length > 0 && (
         <div style={{ marginBottom: 20 }}>

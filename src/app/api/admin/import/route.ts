@@ -14,8 +14,19 @@ export const maxDuration = 60;
 
 const text = (max: number) => z.string().max(max);
 
+// The original Mitti report is kept as a PDF file in Blob storage; the audit's notes get one line linking to it.
+const PDF_MARK = "Original Mitti report (PDF): ";
+const pdfUrl = z
+  .string()
+  .max(400)
+  .refine((u) => /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/mitti-reports\/[A-Za-z0-9._-]+\.pdf$/i.test(u), "Not a stored report link");
+const docNumber = z.string().regex(/^MIT-\d{4,6}$/);
+
 const bodySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("existing") }),
+  // Which of these inspections already have their original PDF attached (so a re-run never uploads twice).
+  z.object({ op: z.literal("pdfStatus"), docNumbers: z.array(docNumber).max(40) }),
+  z.object({ op: z.literal("pdfs"), items: z.array(z.object({ docNumber, url: pdfUrl })).max(40) }),
   z.object({
     op: z.literal("templates"),
     templates: z.array(z.object({ key: text(200), name: z.string().min(1).max(200), fields: z.array(templateFieldSchema).min(1).max(600) })).max(40),
@@ -74,6 +85,44 @@ export async function POST(request: Request) {
         customers: custs.length,
         importedAudits: auds.filter((a) => a.docNumber.startsWith("MIT-")).map((a) => a.docNumber),
       });
+    }
+
+    if (body.op === "pdfStatus" || body.op === "pdfs") {
+      const idByDoc = new Map<string, string>();
+      for (const a of await audits.list({ noResponses: true })) if (a.docNumber.startsWith("MIT-")) idByDoc.set(a.docNumber, a.id);
+
+      if (body.op === "pdfStatus") {
+        const have: string[] = [];
+        const missing: string[] = [];
+        for (const d of body.docNumbers) {
+          const id = idByDoc.get(d);
+          if (!id) missing.push(d);
+          else if ((await audits.get(id))?.notes.includes(PDF_MARK)) have.push(d);
+        }
+        return NextResponse.json({ have, missing });
+      }
+
+      const results: { docNumber: string; status: "attached" | "exists" | "error"; message?: string }[] = [];
+      for (const it of body.items) {
+        try {
+          const id = idByDoc.get(it.docNumber);
+          const a = id ? await audits.get(id) : null;
+          if (!id || !a) {
+            results.push({ docNumber: it.docNumber, status: "error", message: "No such imported inspection" });
+            continue;
+          }
+          if (a.notes.includes(PDF_MARK)) {
+            results.push({ docNumber: it.docNumber, status: "exists" });
+            continue;
+          }
+          await audits.update(id, { notes: (a.notes ? a.notes + "\n" : "") + PDF_MARK + it.url });
+          results.push({ docNumber: it.docNumber, status: "attached" });
+        } catch (err) {
+          results.push({ docNumber: it.docNumber, status: "error", message: err instanceof Error ? err.message : "Could not save" });
+        }
+      }
+      logAdminAction(admin, "import.mitti.pdfs", { attached: results.filter((r) => r.status === "attached").length, total: results.length });
+      return NextResponse.json({ results });
     }
 
     if (body.op === "templates") {

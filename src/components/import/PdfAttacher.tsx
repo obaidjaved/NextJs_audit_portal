@@ -1,0 +1,251 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { upload } from "@vercel/blob/client";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function post<T>(body: unknown): Promise<T> {
+  let last: Error | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch("/api/admin/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+      if (!res.ok) throw new Error(data.error || `The server answered ${res.status}`);
+      return data;
+    } catch (err) {
+      last = err instanceof Error ? err : new Error("Request failed");
+      if (attempt < 2) await sleep(1500 * (attempt + 1));
+    }
+  }
+  throw last ?? new Error("Request failed");
+}
+
+type Entry = { path: string; docNumber: string };
+type Result = { docNumber: string; status: "attached" | "exists" | "error"; message?: string };
+
+const mb = (n: number) => (n / 1048576).toFixed(0);
+
+// "Attach the original PDFs": the user picks the folder of exported Mitti PDFs (it contains pdf-map.json, which says which
+// PDF belongs to which MIT- inspection). Each PDF goes straight from this browser to Blob storage, then the inspection's
+// notes get a link to it. Safe to re-run: inspections that already have their PDF are skipped.
+export function PdfAttacher() {
+  const [map, setMap] = useState<Map<string, { file: File; docNumber: string }> | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [pilot, setPilot] = useState("");
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0, attached: 0, skipped: 0, failed: 0 });
+  const [finished, setFinished] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [log, setLog] = useState<string[]>([]);
+  const cancel = useRef(false);
+  const say = (l: string) => setLog((x) => [...x.slice(-30), l]);
+
+  async function onFiles(files: FileList | null) {
+    setMap(null);
+    setProblems([]);
+    setFinished(false);
+    setErrors([]);
+    setLog([]);
+    if (!files || files.length === 0) return;
+    const all = [...files];
+    const mapFile = all.find((f) => f.name === "pdf-map.json");
+    if (!mapFile) {
+      setProblems(["pdf-map.json was not found. Choose the whole mitti-pdfs folder (it contains the batch folders and pdf-map.json)."]);
+      return;
+    }
+    let entries: Entry[] = [];
+    try {
+      const parsed = JSON.parse(await mapFile.text()) as { entries?: Entry[] };
+      entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+    } catch {
+      setProblems(["pdf-map.json could not be read."]);
+      return;
+    }
+    const byPath = new Map<string, File>();
+    for (const f of all) {
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath ?? "";
+      const parts = rel.split("/");
+      if (parts.length >= 3 && f.name.toLowerCase().endsWith(".pdf")) byPath.set(parts.slice(1).join("/"), f);
+    }
+    const out = new Map<string, { file: File; docNumber: string }>();
+    const bad: string[] = [];
+    for (const e of entries) {
+      const file = byPath.get(e.path);
+      if (!file) bad.push(`${e.docNumber}: file ${e.path} not found in the chosen folder`);
+      else out.set(e.docNumber, { file, docNumber: e.docNumber });
+    }
+    setProblems(bad.slice(0, 6).concat(bad.length > 6 ? [`…and ${bad.length - 6} more missing files.`] : []));
+    setMap(out);
+  }
+
+  async function run() {
+    if (!map) return;
+    cancel.current = false;
+    setRunning(true);
+    setFinished(false);
+    setErrors([]);
+    setLog([]);
+    const failures: string[] = [];
+    let attached = 0;
+    let skipped = 0;
+    let failed = 0;
+    try {
+      say("Checking that PDF storage is ready…");
+      const pre = await fetch("/api/admin/import/pdf");
+      const pj = (await pre.json().catch(() => ({}))) as { enabled?: boolean; reason?: string; error?: string };
+      if (!pre.ok) throw new Error(pj.error || "Could not check PDF storage.");
+      if (!pj.enabled) throw new Error(pj.reason || "PDF storage is not set up.");
+
+      say("Checking which inspections already have their PDF…");
+      const docs = [...map.keys()].sort();
+      const have = new Set<string>();
+      for (let i = 0; i < docs.length; i += 30) {
+        if (cancel.current) throw new Error("Stopped.");
+        const r = await post<{ have: string[]; missing: string[] }>({ op: "pdfStatus", docNumbers: docs.slice(i, i + 30) });
+        r.have.forEach((d) => have.add(d));
+        if (r.missing.length) for (const d of r.missing) failures.push(`${d}: this inspection is not in the portal yet`);
+      }
+      let todo = docs.filter((d) => !have.has(d) && !failures.some((f) => f.startsWith(d + ":")));
+      skipped = have.size;
+      const limit = Number(pilot);
+      if (pilot.trim() !== "" && Number.isFinite(limit) && limit > 0 && limit < todo.length) {
+        // A pilot spreads across the list (oldest, middle, newest, and the largest files) rather than taking the first few.
+        const step = todo.length / limit;
+        todo = Array.from({ length: limit }, (_, i) => todo[Math.floor(i * step)]);
+        say(`Pilot: attaching ${todo.length} reports.`);
+      }
+      setErrors([...failures]);
+      setProgress({ done: 0, total: todo.length, attached, skipped, failed });
+
+      let pending: { docNumber: string; url: string }[] = [];
+      let done = 0;
+      const flush = async () => {
+        if (pending.length === 0) return;
+        const items = pending;
+        pending = [];
+        const r = await post<{ results: Result[] }>({ op: "pdfs", items });
+        for (const x of r.results) {
+          if (x.status === "attached") attached++;
+          else if (x.status === "exists") skipped++;
+          else {
+            failed++;
+            failures.push(`${x.docNumber}: ${x.message ?? "could not be saved"}`);
+          }
+        }
+        setErrors([...failures]);
+        setProgress({ done, total: todo.length, attached, skipped, failed });
+      };
+
+      let next = 0;
+      const worker = async () => {
+        while (!cancel.current) {
+          const docNumber = todo[next++];
+          if (!docNumber) return;
+          const file = map.get(docNumber)!.file;
+          try {
+            const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+            if (String.fromCharCode(...head) !== "%PDF-") throw new Error("not a PDF file");
+            const blob = await upload(`mitti-reports/${docNumber}.pdf`, file, {
+              access: "public",
+              handleUploadUrl: "/api/admin/import/pdf",
+              contentType: "application/pdf",
+              multipart: file.size > 8 * 1024 * 1024,
+            });
+            pending.push({ docNumber, url: blob.url });
+          } catch (err) {
+            failed++;
+            failures.push(`${docNumber}: upload failed (${err instanceof Error ? err.message : "unknown"}; ${mb(file.size)} MB)`);
+          }
+          done++;
+          if (pending.length >= 10) await flush();
+          else setProgress({ done, total: todo.length, attached, skipped, failed });
+          if (done % 20 === 0) say(`Reports: ${done} of ${todo.length}`);
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      await flush();
+      if (cancel.current) throw new Error("Stopped.");
+      say("All done.");
+      setFinished(true);
+    } catch (err) {
+      failures.push(err instanceof Error ? err.message : "Attaching stopped.");
+      setErrors([...failures]);
+      say("Stopped. Press the button again to carry on; reports already attached are skipped.");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <section className="card" style={{ padding: 20, maxWidth: 900 }}>
+      <h2 style={{ fontSize: 15, fontWeight: 800, marginBottom: 8 }}>Attach the original PDF reports</h2>
+      <p style={{ fontSize: 13, color: "var(--ink-2)", marginBottom: 10 }}>
+        Choose the <strong>mitti-pdfs</strong> folder (the one with the batch folders and <code>pdf-map.json</code>). Each report goes straight to your file storage and the
+        inspection gets an <em>Open the original report (PDF)</em> button. Nothing already in the portal is changed except that one line in the Notes.
+      </p>
+      <input
+        type="file"
+        multiple
+        disabled={running}
+        onChange={(e) => onFiles(e.target.files)}
+        {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+      />
+      {map && (
+        <>
+          <p style={{ fontSize: 13, marginTop: 12 }}>
+            Found <strong>{map.size}</strong> reports ({mb([...map.values()].reduce((s, v) => s + v.file.size, 0))} MB in total).
+          </p>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, margin: "10px 0" }}>
+            Try a small pilot first: only
+            <input className="input" style={{ width: 80 }} inputMode="numeric" value={pilot} onChange={(e) => setPilot(e.target.value.replace(/\D/g, ""))} placeholder="all" disabled={running} />
+            reports. Leave empty to attach everything.
+          </label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="btn primary" disabled={running} onClick={run}>
+              {running ? "Attaching…" : pilot ? `Attach ${pilot} reports` : `Attach ${map.size} reports`}
+            </button>
+            {running && (
+              <button type="button" className="btn ghost" onClick={() => (cancel.current = true)}>
+                Stop
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {problems.length > 0 && (
+        <div role="alert" style={{ color: "var(--warn)", fontSize: 13, marginTop: 10 }}>
+          {problems.map((p) => (
+            <div key={p}>{p}</div>
+          ))}
+        </div>
+      )}
+      {progress.total > 0 && (
+        <div style={{ marginTop: 16 }} aria-live="polite">
+          <div style={{ fontSize: 13, fontWeight: 700 }}>
+            {finished ? "Finished" : "Working"}: {progress.done} of {progress.total} reports
+          </div>
+          <div style={{ height: 8, borderRadius: 99, background: "var(--rule)", overflow: "hidden", margin: "6px 0" }}>
+            <div style={{ height: "100%", width: `${Math.round((progress.done / progress.total) * 100)}%`, background: "var(--accent)", transition: "width .3s" }} />
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
+            {progress.attached} attached, {progress.skipped} already had one, {progress.failed} problems
+          </div>
+        </div>
+      )}
+      {log.length > 0 && (
+        <pre className="mono" style={{ marginTop: 12, fontSize: 11.5, maxHeight: 120, overflow: "auto", color: "var(--ink-2)", whiteSpace: "pre-wrap" }}>
+          {log.join("\n")}
+        </pre>
+      )}
+      {errors.length > 0 && (
+        <div role="alert" style={{ marginTop: 12, color: "var(--danger)", fontSize: 13 }}>
+          {errors.slice(0, 8).map((e) => (
+            <div key={e}>{e}</div>
+          ))}
+          {errors.length > 8 && <div>…and {errors.length - 8} more.</div>}
+        </div>
+      )}
+    </section>
+  );
+}
