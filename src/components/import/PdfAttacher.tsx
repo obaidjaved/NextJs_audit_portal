@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { upload } from "@vercel/blob/client";
+import pdfMap from "@/lib/mitti/pdf-map.json";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -48,34 +49,24 @@ export function PdfAttacher() {
     setErrors([]);
     setLog([]);
     if (!files || files.length === 0) return;
-    const all = [...files];
-    const mapFile = all.find((f) => f.name === "pdf-map.json");
-    if (!mapFile) {
-      setProblems(["pdf-map.json was not found. Choose the whole mitti-pdfs folder (it contains the batch folders and pdf-map.json)."]);
-      return;
-    }
-    let entries: Entry[] = [];
-    try {
-      const parsed = JSON.parse(await mapFile.text()) as { entries?: Entry[] };
-      entries = Array.isArray(parsed.entries) ? parsed.entries : [];
-    } catch {
-      setProblems(["pdf-map.json could not be read."]);
-      return;
-    }
+    // Which PDF belongs to which inspection is built into this page (pdf-map.json is only a copy). Files are matched by
+    // their batch folder and name, so choosing the whole mitti-pdfs folder or just one batch folder both work.
+    const entries = (pdfMap as { entries: Entry[] }).entries;
     const byPath = new Map<string, File>();
-    for (const f of all) {
-      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath ?? "";
-      const parts = rel.split("/");
-      if (parts.length >= 3 && f.name.toLowerCase().endsWith(".pdf")) byPath.set(parts.slice(1).join("/"), f);
+    const byName = new Map<string, File[]>();
+    for (const f of [...files]) {
+      if (!f.name.toLowerCase().endsWith(".pdf")) continue;
+      const parts = ((f as File & { webkitRelativePath?: string }).webkitRelativePath ?? "").split("/").filter(Boolean);
+      if (parts.length >= 2) byPath.set(parts.slice(-2).join("/"), f);
+      byName.set(f.name, [...(byName.get(f.name) ?? []), f]);
     }
     const out = new Map<string, { file: File; docNumber: string }>();
-    const bad: string[] = [];
     for (const e of entries) {
-      const file = byPath.get(e.path);
-      if (!file) bad.push(`${e.docNumber}: file ${e.path} not found in the chosen folder`);
-      else out.set(e.docNumber, { file, docNumber: e.docNumber });
+      const name = e.path.split("/").pop() ?? "";
+      const file = byPath.get(e.path) ?? (byName.get(name)?.length === 1 && !byPath.size ? byName.get(name)![0] : undefined);
+      if (file) out.set(e.docNumber, { file, docNumber: e.docNumber });
     }
-    setProblems(bad.slice(0, 6).concat(bad.length > 6 ? [`…and ${bad.length - 6} more missing files.`] : []));
+    if (out.size === 0) setProblems(["None of the chosen files matched an inspection. Choose the mitti-pdfs folder (or one of its batch-01 … batch-09 folders)."]);
     setMap(out);
   }
 
@@ -181,7 +172,7 @@ export function PdfAttacher() {
     <section className="card" style={{ padding: 20, maxWidth: 900 }}>
       <h2 style={{ fontSize: 15, fontWeight: 800, marginBottom: 8 }}>Attach the original PDF reports</h2>
       <p style={{ fontSize: 13, color: "var(--ink-2)", marginBottom: 10 }}>
-        Choose the <strong>mitti-pdfs</strong> folder (the one with the batch folders and <code>pdf-map.json</code>). Each report goes straight to your file storage and the
+        Choose the <strong>mitti-pdfs</strong> folder, or one of its <strong>batch</strong> folders to do them a batch at a time. Each report goes straight to your file storage and the
         inspection gets an <em>Open the original report (PDF)</em> button. Nothing already in the portal is changed except that one line in the Notes.
       </p>
       <input
@@ -194,7 +185,7 @@ export function PdfAttacher() {
       {map && (
         <>
           <p style={{ fontSize: 13, marginTop: 12 }}>
-            Found <strong>{map.size}</strong> reports ({mb([...map.values()].reduce((s, v) => s + v.file.size, 0))} MB in total).
+            Found <strong>{map.size}</strong> of {(pdfMap as { entries: Entry[] }).entries.length} reports ({mb([...map.values()].reduce((s, v) => s + v.file.size, 0))} MB in total).
           </p>
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, margin: "10px 0" }}>
             Try a small pilot first: only
