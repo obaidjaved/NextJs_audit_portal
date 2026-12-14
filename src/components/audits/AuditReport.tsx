@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { auditStatus, type ResponseObject } from "@/lib/scoring";
 import { findingResponses } from "@/lib/report-fields";
 import { FindingsList } from "./FindingsList";
+import { findReportLink, notesWithoutReportLink } from "@/lib/report-link";
 
 export const STATUS_PILL_CLASS: Record<string, string> = {
   "In Progress": "pending",
@@ -16,12 +17,9 @@ export const STATUS_PILL_CLASS: Record<string, string> = {
 const LABEL_STYLE = { fontSize: 11, fontWeight: 700, color: "var(--ink-2)", textTransform: "uppercase", letterSpacing: ".05em" } as const;
 
 // Imported inspections keep their original Mitti report as a PDF; the notes hold one line with its link, shown here as a button.
-const PDF_LINE = /^Original Mitti report \(PDF\): (https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/mitti-reports\/[A-Za-z0-9._-]+\.pdf)$/i;
-
 function NotesBlock({ notes }: { notes: string }) {
-  const lines = notes.split("\n");
-  const pdf = lines.map((l) => l.trim().match(PDF_LINE)?.[1]).find(Boolean);
-  const text = lines.filter((l) => !PDF_LINE.test(l.trim())).join("\n").trim();
+  const pdf = findReportLink(notes)?.url;
+  const text = notesWithoutReportLink(notes);
   return (
     <div style={{ marginBottom: 20 }}>
       <div style={{ ...LABEL_STYLE, marginBottom: 8 }}>Notes</div>

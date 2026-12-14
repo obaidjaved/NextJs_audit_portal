@@ -53,6 +53,10 @@ function tap_ops_register_routes() {
 		register_rest_route( $ns, $route, $handlers );
 	};
 
+	// Original Mitti reports (PDF) received in pieces and filed in the Media Library (admin only).
+	$add( '/report-pdf', array( array( 'POST', 'tap_ops_h_report_pdf', 'admin' ) ) );
+	$add( '/report-pdf/ready', array( array( 'GET', 'tap_ops_h_report_pdf_ready', 'admin' ) ) );
+
 	// Auth / users.
 	$add( '/auth/login', array( array( 'POST', 'tap_ops_h_login', 'none' ) ) );
 	$add(

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TAP Ops
  * Description: Headless back end (REST API, custom tables, roles, Gravity Forms intake) for the TAP Ops console.
- * Version:     1.12.0
+ * Version:     1.13.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author:      TAP
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TAP_OPS_VERSION', '1.12.0' );
+define( 'TAP_OPS_VERSION', '1.13.0' );
 define( 'TAP_OPS_DB_VERSION', '8' );
 define( 'TAP_OPS_DIR', plugin_dir_path( __FILE__ ) );
 
@@ -27,6 +27,7 @@ require_once TAP_OPS_DIR . 'includes/customers.php';
 require_once TAP_OPS_DIR . 'includes/email.php';
 require_once TAP_OPS_DIR . 'includes/templates.php';
 require_once TAP_OPS_DIR . 'includes/audits.php';
+require_once TAP_OPS_DIR . 'includes/report-pdf.php';
 require_once TAP_OPS_DIR . 'includes/actions.php';
 require_once TAP_OPS_DIR . 'includes/requests.php';
 require_once TAP_OPS_DIR . 'includes/schedules.php';

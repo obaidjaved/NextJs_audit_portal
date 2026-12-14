@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { upload } from "@vercel/blob/client";
 import pdfMap from "@/lib/mitti/pdf-map.json";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -26,6 +25,43 @@ type Entry = { path: string; docNumber: string };
 type Result = { docNumber: string; status: "attached" | "exists" | "error"; message?: string };
 
 const mb = (n: number) => (n / 1048576).toFixed(0);
+
+const hex = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+function toBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
+    r.onerror = () => reject(new Error("could not read the file"));
+    r.readAsDataURL(blob);
+  });
+}
+
+// One PDF, sent through the portal to WordPress in pieces (a single request can only carry about 4.5MB). A file that fails part-way
+// is started again from the beginning once, with a new id, so a half-received copy is never reused.
+async function uploadPdf(docNumber: string, file: File, chunkBytes: number): Promise<string> {
+  let last = "upload failed";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const upload = hex();
+    const total = Math.max(1, Math.ceil(file.size / chunkBytes));
+    try {
+      for (let index = 0; index < total; index++) {
+        const data = await toBase64(file.slice(index * chunkBytes, (index + 1) * chunkBytes));
+        const res = await fetch("/api/admin/import/pdf", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ doc: docNumber, upload, index, total, data }) });
+        const j = (await res.json().catch(() => ({}))) as { done?: boolean; url?: string; error?: string };
+        if (!res.ok) throw new Error(j.error || `the server answered ${res.status}`);
+        if (index === total - 1) {
+          if (!j.done || !j.url) throw new Error("WordPress did not return the file address");
+          return j.url;
+        }
+      }
+    } catch (err) {
+      last = err instanceof Error ? err.message : "upload failed";
+      await sleep(1500);
+    }
+  }
+  throw new Error(last);
+}
 
 // "Attach the original PDFs": the user picks the folder of exported Mitti PDFs (it contains pdf-map.json, which says which
 // PDF belongs to which MIT- inspection). Each PDF goes straight from this browser to Blob storage, then the inspection's
@@ -82,18 +118,19 @@ export function PdfAttacher() {
     let skipped = 0;
     let failed = 0;
     try {
-      say("Checking that PDF storage is ready…");
+      say("Checking that WordPress is ready to receive the PDFs…");
       const pre = await fetch("/api/admin/import/pdf");
-      const pj = (await pre.json().catch(() => ({}))) as { enabled?: boolean; reason?: string; error?: string };
-      if (!pre.ok) throw new Error(pj.error || "Could not check PDF storage.");
-      if (!pj.enabled) throw new Error(pj.reason || "PDF storage is not set up.");
+      const pj = (await pre.json().catch(() => ({}))) as { enabled?: boolean; reason?: string; error?: string; chunkBytes?: number };
+      if (!pre.ok) throw new Error(pj.error || "Could not check WordPress.");
+      if (!pj.enabled) throw new Error(pj.reason || "WordPress is not ready.");
+      const chunkBytes = pj.chunkBytes && pj.chunkBytes >= 262144 ? pj.chunkBytes : 2097152;
 
-      say("Checking which inspections already have their PDF…");
+      say("Checking which inspections already have their PDF in WordPress…");
       const docs = [...map.keys()].sort();
       const have = new Set<string>();
       for (let i = 0; i < docs.length; i += 30) {
         if (cancel.current) throw new Error("Stopped.");
-        const r = await post<{ have: string[]; missing: string[] }>({ op: "pdfStatus", docNumbers: docs.slice(i, i + 30) });
+        const r = await post<{ have: string[]; old?: string[]; missing: string[] }>({ op: "pdfStatus", docNumbers: docs.slice(i, i + 30) });
         r.have.forEach((d) => have.add(d));
         if (r.missing.length) for (const d of r.missing) failures.push(`${d}: this inspection is not in the portal yet`);
       }
@@ -137,13 +174,8 @@ export function PdfAttacher() {
           try {
             const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
             if (String.fromCharCode(...head) !== "%PDF-") throw new Error("not a PDF file");
-            const blob = await upload(`mitti-reports/${docNumber}.pdf`, file, {
-              access: "public",
-              handleUploadUrl: "/api/admin/import/pdf",
-              contentType: "application/pdf",
-              multipart: file.size > 8 * 1024 * 1024,
-            });
-            pending.push({ docNumber, url: blob.url });
+            const url = await uploadPdf(docNumber, file, chunkBytes);
+            pending.push({ docNumber, url });
           } catch (err) {
             failed++;
             failures.push(`${docNumber}: upload failed (${err instanceof Error ? err.message : "unknown"}; ${mb(file.size)} MB)`);
@@ -154,7 +186,7 @@ export function PdfAttacher() {
           if (done % 20 === 0) say(`Reports: ${done} of ${todo.length}`);
         }
       };
-      await Promise.all([worker(), worker(), worker()]);
+      await Promise.all([worker(), worker()]);
       await flush();
       if (cancel.current) throw new Error("Stopped.");
       say("All done.");
@@ -172,8 +204,9 @@ export function PdfAttacher() {
     <section className="card" style={{ padding: 20, maxWidth: 900 }}>
       <h2 style={{ fontSize: 15, fontWeight: 800, marginBottom: 8 }}>Attach the original PDF reports</h2>
       <p style={{ fontSize: 13, color: "var(--ink-2)", marginBottom: 10 }}>
-        Choose the <strong>mitti-pdfs</strong> folder, or one of its <strong>batch</strong> folders to do them a batch at a time. Each report goes straight to your file storage and the
-        inspection gets an <em>Open the original report (PDF)</em> button. Nothing already in the portal is changed except that one line in the Notes.
+        Choose the <strong>mitti-pdfs</strong> folder, or one of its <strong>batch</strong> folders to do them a batch at a time. Each report is saved in the
+        WordPress <strong>Media Library</strong> and the inspection gets an <em>Open the original report (PDF)</em> button. A report that was put on Vercel earlier is
+        replaced by the WordPress copy. Nothing else on an inspection changes except that one line in the Notes.
       </p>
       <input
         type="file"
@@ -220,7 +253,7 @@ export function PdfAttacher() {
             <div style={{ height: "100%", width: `${Math.round((progress.done / progress.total) * 100)}%`, background: "var(--accent)", transition: "width .3s" }} />
           </div>
           <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
-            {progress.attached} attached, {progress.skipped} already had one, {progress.failed} problems
+            {progress.attached} attached, {progress.skipped} already in WordPress, {progress.failed} problems
           </div>
         </div>
       )}
