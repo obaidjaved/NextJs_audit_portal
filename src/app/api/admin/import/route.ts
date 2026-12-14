@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { audits, customers, templates, RepoError } from "@/lib/repo";
+import type { Customer } from "@/lib/repo-types";
 import { logAdminAction } from "@/lib/admin-log";
 import { templateFieldSchema } from "@/lib/validation/template";
 
@@ -100,23 +101,39 @@ export async function POST(request: Request) {
 
     if (body.op === "customers") {
       const norm = (c: { name: string; city?: string | null; state?: string | null }) => `${c.name}|${c.city ?? ""}|${c.state ?? ""}`.toLowerCase();
-      const existing = new Map<string, string>();
-      for (const c of await customers.list()) existing.set(norm(c), c.id);
+      const existing = new Map<string, Customer>();
+      for (const c of await customers.list()) existing.set(norm(c), c);
       const ids: Record<string, string> = {};
       let created = 0;
+      let settled = 0;
       for (const c of body.customers) {
         const found = existing.get(norm(c));
         if (found) {
-          ids[c.key] = found;
+          ids[c.key] = found.id;
+          // A customer made by an earlier run of this import, still untouched, is brought in line: old work is finished and settled.
+          if (found.progressStatus === "In progress" && found.paymentStatus === "None" && found.amountPaid === 0 && !found.assignedAuditorId && found.payments.length === 0) {
+            await customers.update(found.id, { progressStatus: "Completed", paymentStatus: "Full Payment" });
+            settled++;
+          }
           continue;
         }
-        const made = await customers.create({ name: c.name, site: c.site || null, city: c.city || null, state: c.state || null, zip: c.zip || null });
-        existing.set(norm(c), made.id);
+        // Old inspections are finished work, so these customers start Completed and settled. That keeps them out of the
+        // "waiting for an auditor" and "waiting for payment" lists; no amounts are invented.
+        const made = await customers.create({
+          name: c.name,
+          site: c.site || null,
+          city: c.city || null,
+          state: c.state || null,
+          zip: c.zip || null,
+          progressStatus: "Completed",
+          paymentStatus: "Full Payment",
+        });
+        existing.set(norm(c), made);
         ids[c.key] = made.id;
         created++;
       }
-      logAdminAction(admin, "import.mitti.customers", { created, total: body.customers.length });
-      return NextResponse.json({ ids, created });
+      logAdminAction(admin, "import.mitti.customers", { created, settled, total: body.customers.length });
+      return NextResponse.json({ ids, created, settled });
     }
 
     // audits

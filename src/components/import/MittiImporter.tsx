@@ -207,6 +207,7 @@ export function MittiImporter() {
           </p>
           <p style={{ fontSize: 13, color: "var(--ink-2)", marginBottom: 12 }}>
             Imported inspections are numbered MIT-0001 onwards, are marked Approved, have no inspector (the original author stays in the answers) and keep every answer.
+            Their customers start as Completed and settled, so they stay out of your to-do lists; no payment amounts are invented.
             Photos and signatures are not in this export.
           </p>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
