@@ -25,6 +25,8 @@ const bodySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("existing") }),
   // Which of these inspections already have their original PDF attached (so a re-run never uploads twice).
   z.object({ op: z.literal("pdfStatus"), docNumbers: z.array(docNumber).max(40) }),
+  // One-off clean-up of the test audits that existed before the import. Only these twelve document numbers are accepted.
+  z.object({ op: z.literal("deleteTestAudits"), docNumbers: z.array(z.string().regex(/^EL-00(0[1-9]|1[0-2])$/)).min(1).max(12) }),
   z.object({ op: z.literal("pdfs"), items: z.array(z.object({ docNumber, url: pdfUrl })).max(40) }),
   z.object({
     op: z.literal("templates"),
@@ -84,6 +86,27 @@ export async function POST(request: Request) {
         customers: custs.length,
         importedAudits: auds.filter((a) => a.docNumber.startsWith("MIT-")).map((a) => a.docNumber),
       });
+    }
+
+    if (body.op === "deleteTestAudits") {
+      const idByDoc = new Map<string, string>();
+      for (const a of await audits.list({ noResponses: true })) idByDoc.set(a.docNumber, a.id);
+      const results: { docNumber: string; status: "deleted" | "missing" | "error"; message?: string }[] = [];
+      for (const d of body.docNumbers) {
+        const id = idByDoc.get(d);
+        if (!id) {
+          results.push({ docNumber: d, status: "missing" });
+          continue;
+        }
+        try {
+          await audits.remove(id);
+          logAdminAction(admin, "audit.delete", { auditId: id, docNumber: d, via: "import.cleanup" });
+          results.push({ docNumber: d, status: "deleted" });
+        } catch (err) {
+          results.push({ docNumber: d, status: "error", message: err instanceof Error ? err.message : "Could not delete" });
+        }
+      }
+      return NextResponse.json({ results });
     }
 
     if (body.op === "pdfStatus" || body.op === "pdfs") {
