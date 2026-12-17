@@ -411,7 +411,9 @@ function tap_ops_h_request_delete( WP_REST_Request $request ) {
 	if ( ! $row ) {
 		return tap_ops_err( 404, 'not_found', 'Request not found.' );
 	}
-	if ( 'APPROVED' === $row['status'] || ! empty( $row['customer_id'] ) ) {
+	// An administrator can pass ?force=1 to clear out a converted test lead. The customer is not touched: it keeps its own copy of the details.
+	$force = '1' === (string) $request->get_param( 'force' );
+	if ( ! $force && ( 'APPROVED' === $row['status'] || ! empty( $row['customer_id'] ) ) ) {
 		return tap_ops_err( 409, 'converted', 'This lead was converted into a customer, so it cannot be deleted.' );
 	}
 	$wpdb->delete( tap_ops_t( 'requests' ), array( 'id' => $id ) );
