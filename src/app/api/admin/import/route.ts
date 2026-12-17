@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { auth } from "@/lib/auth";
-import { audits, customers, templates, requests, RepoError } from "@/lib/repo";
-import { wp } from "@/lib/wp/client";
+import { audits, customers, templates, RepoError } from "@/lib/repo";
 import type { Customer } from "@/lib/repo-types";
 import { logAdminAction } from "@/lib/admin-log";
 import { templateFieldSchema } from "@/lib/validation/template";
@@ -26,12 +25,6 @@ const bodySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("existing") }),
   // Which of these inspections already have their original PDF attached (so a re-run never uploads twice).
   z.object({ op: z.literal("pdfStatus"), docNumbers: z.array(docNumber).max(40) }),
-  // One-off clean-up of test records. Customers 1-17 are the pre-import test customers; leads are given by id.
-  z.object({
-    op: z.literal("removeTestRecords"),
-    customerIds: z.array(z.string().regex(/^([1-9]|1[0-7])$/)).max(17).default([]),
-    leadIds: z.array(z.string().regex(/^\d{1,4}$/)).max(60).default([]),
-  }),
   z.object({ op: z.literal("pdfs"), items: z.array(z.object({ docNumber, url: pdfUrl })).max(40) }),
   z.object({
     op: z.literal("templates"),
@@ -91,35 +84,6 @@ export async function POST(request: Request) {
         customers: custs.length,
         importedAudits: auds.filter((a) => a.docNumber.startsWith("MIT-")).map((a) => a.docNumber),
       });
-    }
-
-    if (body.op === "removeTestRecords") {
-      const results: { kind: "customer" | "lead"; id: string; status: string }[] = [];
-      for (const id of body.customerIds) {
-        try {
-          await customers.remove(id);
-          logAdminAction(admin, "customer.delete", { customerId: id, via: "import.cleanup" });
-          results.push({ kind: "customer", id, status: "deleted" });
-        } catch (err) {
-          results.push({ kind: "customer", id, status: err instanceof RepoError ? `blocked (${err.status})` : "error" });
-        }
-      }
-      for (const id of body.leadIds) {
-        try {
-          try {
-            await requests.remove(id);
-          } catch (err) {
-            if (!(err instanceof RepoError) || err.status !== 409) throw err;
-            // Converted lead: ask the plugin to remove just the lead record (plugin 1.13.1 and later).
-            await wp(`/requests/${id}`, { method: "DELETE", query: { force: 1 }, userId: admin.id });
-          }
-          logAdminAction(admin, "lead.delete", { leadId: id, via: "import.cleanup" });
-          results.push({ kind: "lead", id, status: "deleted" });
-        } catch (err) {
-          results.push({ kind: "lead", id, status: err instanceof RepoError ? (err.status === 404 ? "missing" : `blocked (${err.status})`) : "error" });
-        }
-      }
-      return NextResponse.json({ results });
     }
 
     if (body.op === "pdfStatus" || body.op === "pdfs") {
